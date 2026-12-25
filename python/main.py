@@ -1,6 +1,8 @@
-import json
+ import json
 import time
+from datetime import datetime, timezone
 
+from arduino.app_bricks.dbstorage_sqlstore import DBStorageSQLStoreError, SQLStore
 from arduino.app_bricks.dbstorage_tsstore import TimeSeriesStore, TimeSeriesStoreError
 from arduino.app_bricks.web_ui import WebUI
 from arduino.app_utils import App, Bridge
@@ -9,13 +11,35 @@ from protocol import ADC_MAX, ANALOG_CHANNELS, parse_input_data
 
 VREF = 3.3
 HISTORY_LIMIT = 120
+SNAPSHOT_INTERVAL_MS = 10000
+SNAPSHOT_TABLE = "acquisition"
 ANALOG_MEASURES = [f"a{i}" for i in range(ANALOG_CHANNELS)]
 
 db = TimeSeriesStore()
+snapshot_db = SQLStore("acquisition.db")
 ui = WebUI()
 
 latest = {}
 history = []
+last_snapshot_ts = 0
+
+snapshot_columns = {"id": "INTEGER PRIMARY KEY", "ts": "INTEGER"}
+snapshot_columns.update({name: "REAL" for name in ANALOG_MEASURES})
+snapshot_columns.update({"lat": "REAL", "lon": "REAL", "alt": "REAL"})
+snapshot_db.create_table(SNAPSHOT_TABLE, snapshot_columns)
+
+
+def write_snapshot(ts: int, volts: list[float], gps: dict):
+    row = {"ts": ts}
+    row.update(dict(zip(ANALOG_MEASURES, volts)))
+    if gps["valid"]:
+        row["lat"] = gps["lat"]
+        row["lon"] = gps["lon"]
+        row["alt"] = gps["alt"]
+    try:
+        snapshot_db.store(SNAPSHOT_TABLE, row)
+    except DBStorageSQLStoreError as exc:
+        print(f"SQLStore write failed: {exc}")
 
 
 def on_input_data(payload: str):
@@ -71,6 +95,11 @@ def on_input_data(payload: str):
     if len(history) > HISTORY_LIMIT:
         del history[:-HISTORY_LIMIT]
 
+    global last_snapshot_ts
+    if ts - last_snapshot_ts >= SNAPSHOT_INTERVAL_MS:
+        last_snapshot_ts = ts
+        write_snapshot(ts, volts, gps)
+
     ui.send_message("input_data", message)
 
     try:
@@ -112,8 +141,24 @@ def get_samples(measure: str, start: str, aggr_window: str):
     return [{"ts": sample[1], "value": sample[2]} for sample in samples]
 
 
+def get_snapshots():
+    rows = []
+    for row in snapshot_db.read(SNAPSHOT_TABLE, order_by="ts DESC", limit=50):
+        item = dict(row)
+        ts = item.pop("ts", None)
+        if ts is not None:
+            item["datetime"] = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            item["datetime"] = ""
+        ordered = {"id": item.pop("id", None), "datetime": item.pop("datetime", "")}
+        ordered.update(item)
+        rows.append(ordered)
+    return rows
+
+
 Bridge.provide("input_data", on_input_data)
 ui.expose_api("GET", "/latest", get_latest)
 ui.expose_api("GET", "/samples/{measure}/{start}/{aggr_window}", get_samples)
+ui.expose_api("GET", "/snapshots", get_snapshots)
 
 App.run()

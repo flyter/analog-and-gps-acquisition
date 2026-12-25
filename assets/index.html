@@ -22,6 +22,11 @@
     .legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.8rem; margin-top: 0.4rem; font-size: 0.78rem; color: #52606d; }
     .swatch { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 0.3rem; }
     .nmea { font-family: ui-monospace, monospace; font-size: 0.72rem; color: #52606d; word-break: break-all; margin-top: 0.5rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    th, td { padding: 0.35rem 0.45rem; border-bottom: 1px solid #eef1f4; text-align: right; white-space: nowrap; }
+    th { color: #616e7c; font-weight: 600; position: sticky; top: 0; background: #fff; }
+    td:first-child, th:first-child, td:nth-child(2), th:nth-child(2) { text-align: left; }
+    .table-wrap { overflow: auto; max-height: 360px; }
   </style>
 </head>
 <body>
@@ -44,6 +49,20 @@
     <div class="card">
       <h2>NMEA sentence counts</h2>
       <div id="counts"></div>
+    </div>
+  </div>
+
+  <h2 style="margin: 1.4rem 0 0.7rem;">Recent acquisition records (last 50)</h2>
+  <div class="card" style="margin-bottom: 1rem;">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th><th>Date / Time</th><th>A0</th><th>A1</th><th>A2</th><th>A3</th><th>A4</th><th>A5</th><th>Lat</th><th>Lon</th><th>Alt (m)</th>
+          </tr>
+        </thead>
+        <tbody id="snapshots-body"><tr><td colspan="11">Loading...</td></tr></tbody>
+      </table>
     </div>
   </div>
 
@@ -152,6 +171,40 @@
       return history.map((item, i) => i === 0 ? 0 : Math.max(0, item.checksum_errors - history[i - 1].checksum_errors));
     }
 
+    function fmt(v, digits) {
+      if (v === null || v === undefined || v === '') return '-';
+      return Number(v).toFixed(digits);
+    }
+
+    async function refreshSnapshots() {
+      try {
+        const res = await fetch('/snapshots');
+        if (!res.ok) return;
+        const rows = await res.json();
+        const body = document.getElementById('snapshots-body');
+        if (!rows.length) {
+          body.innerHTML = '<tr><td colspan="11">No records yet.</td></tr>';
+          return;
+        }
+        body.innerHTML = rows.map(r => `
+          <tr>
+            <td>${r.id ?? ''}</td>
+            <td>${r.datetime ?? ''}</td>
+            <td>${fmt(r.a0, 4)}</td>
+            <td>${fmt(r.a1, 4)}</td>
+            <td>${fmt(r.a2, 4)}</td>
+            <td>${fmt(r.a3, 4)}</td>
+            <td>${fmt(r.a4, 4)}</td>
+            <td>${fmt(r.a5, 4)}</td>
+            <td>${fmt(r.lat, 6)}</td>
+            <td>${fmt(r.lon, 6)}</td>
+            <td>${fmt(r.alt, 2)}</td>
+          </tr>`).join('');
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
     async function refresh() {
       try {
         const res = await fetch('/latest');
@@ -225,7 +278,9 @@
     }
 
     refresh();
+    refreshSnapshots();
     setInterval(refresh, 1000);
+    setInterval(refreshSnapshots, 5000);
   </script>
 </body>
 </html>
