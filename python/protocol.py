@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+ANALOG_CHANNELS = 6
+ADC_MAX = 4095
+SENTENCE_KEYS = ("GGA", "RMC", "GSV", "GSA", "VTG", "GLL", "other")
+
+
+@dataclass(frozen=True)
+class GpsData:
+    valid: bool
+    lat: float
+    lon: float
+    alt: float
+    speed: float
+    course: float
+    sats: int
+    quality: int
+    hdop: float
+    time: str
+
+
+@dataclass(frozen=True)
+class GpsDiag:
+    rx_bytes: int
+    tx_bytes: int
+    rx_rate: float
+    tx_rate: float
+    sentences: int
+    sentence_rate: float
+    checksum_errors: int
+    sentence_counts: dict[str, int]
+    last_nmea: str
+
+
+@dataclass(frozen=True)
+class InputData:
+    analog_raw: list[int]
+    gps: GpsData
+    diag: GpsDiag
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def _as_int(name: str, value: Any, minimum: int | None = None) -> int:
+    _require(isinstance(value, int) and not isinstance(value, bool), f"{name} must be an int")
+    if minimum is not None:
+        _require(value >= minimum, f"{name} must be >= {minimum}")
+    return value
+
+
+def _as_number(name: str, value: Any) -> float:
+    _require(isinstance(value, (int, float)) and not isinstance(value, bool), f"{name} must be a number")
+    return float(value)
+
+
+def _as_str(name: str, value: Any) -> str:
+    _require(isinstance(value, str), f"{name} must be a string")
+    return value
+
+
+def _as_bool(name: str, value: Any) -> bool:
+    _require(isinstance(value, bool), f"{name} must be a bool")
+    return value
+
+
+def parse_input_data(payload: str) -> InputData:
+    _require(isinstance(payload, str) and payload != "", "payload must be a non-empty JSON string")
+    data = json.loads(payload)
+    _require(isinstance(data, dict), "payload must be a JSON object")
+
+    raw = data["analog_raw"]
+    _require(isinstance(raw, list) and len(raw) == ANALOG_CHANNELS, f"analog_raw must be a {ANALOG_CHANNELS}-item list")
+    analog_raw: list[int] = []
+    for i, value in enumerate(raw):
+        analog_raw.append(_as_int(f"analog_raw[{i}]", value, minimum=0))
+        _require(analog_raw[i] <= ADC_MAX, f"analog_raw[{i}] must be <= {ADC_MAX}")
+
+    gps_raw = data["gps"]
+    _require(isinstance(gps_raw, dict), "gps must be an object")
+    gps = GpsData(
+        valid=_as_bool("gps.valid", gps_raw["valid"]),
+        lat=_as_number("gps.lat", gps_raw["lat"]),
+        lon=_as_number("gps.lon", gps_raw["lon"]),
+        alt=_as_number("gps.alt", gps_raw["alt"]),
+        speed=_as_number("gps.speed", gps_raw["speed"]),
+        course=_as_number("gps.course", gps_raw["course"]),
+        sats=_as_int("gps.sats", gps_raw["sats"], minimum=0),
+        quality=_as_int("gps.quality", gps_raw["quality"], minimum=0),
+        hdop=_as_number("gps.hdop", gps_raw["hdop"]),
+        time=_as_str("gps.time", gps_raw["time"]),
+    )
+    _require(-90.0 <= gps.lat <= 90.0, "gps.lat out of range")
+    _require(-180.0 <= gps.lon <= 180.0, "gps.lon out of range")
+    _require(gps.hdop >= 0.0, "gps.hdop must be >= 0")
+
+    diag_raw = data["diag"]
+    _require(isinstance(diag_raw, dict), "diag must be an object")
+    counts_raw = diag_raw["sentence_counts"]
+    _require(isinstance(counts_raw, dict), "diag.sentence_counts must be an object")
+    _require(set(counts_raw.keys()) == set(SENTENCE_KEYS), "diag.sentence_counts keys mismatch")
+    sentence_counts = {key: _as_int(f"diag.sentence_counts.{key}", counts_raw[key], minimum=0) for key in SENTENCE_KEYS}
+    diag = GpsDiag(
+        rx_bytes=_as_int("diag.rx_bytes", diag_raw["rx_bytes"], minimum=0),
+        tx_bytes=_as_int("diag.tx_bytes", diag_raw["tx_bytes"], minimum=0),
+        rx_rate=_as_number("diag.rx_rate", diag_raw["rx_rate"]),
+        tx_rate=_as_number("diag.tx_rate", diag_raw["tx_rate"]),
+        sentences=_as_int("diag.sentences", diag_raw["sentences"], minimum=0),
+        sentence_rate=_as_number("diag.sentence_rate", diag_raw["sentence_rate"]),
+        checksum_errors=_as_int("diag.checksum_errors", diag_raw["checksum_errors"], minimum=0),
+        sentence_counts=sentence_counts,
+        last_nmea=_as_str("diag.last_nmea", diag_raw["last_nmea"]),
+    )
+
+    return InputData(analog_raw=analog_raw, gps=gps, diag=diag)

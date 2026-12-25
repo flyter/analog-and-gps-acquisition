@@ -1,0 +1,119 @@
+import json
+import time
+
+from arduino.app_bricks.dbstorage_tsstore import TimeSeriesStore, TimeSeriesStoreError
+from arduino.app_bricks.web_ui import WebUI
+from arduino.app_utils import App, Bridge
+
+from protocol import ADC_MAX, ANALOG_CHANNELS, parse_input_data
+
+VREF = 3.3
+HISTORY_LIMIT = 120
+ANALOG_MEASURES = [f"a{i}" for i in range(ANALOG_CHANNELS)]
+
+db = TimeSeriesStore()
+ui = WebUI()
+
+latest = {}
+history = []
+
+
+def on_input_data(payload: str):
+    try:
+        sample = parse_input_data(payload)
+    except (ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(f"Invalid input_data payload: {exc}")
+        return
+    ts = int(time.time() * 1000)
+    raw = list(sample.analog_raw)
+    volts = [round(value * VREF / ADC_MAX, 4) for value in raw]
+    gps = {
+        "valid": sample.gps.valid,
+        "lat": round(sample.gps.lat, 6),
+        "lon": round(sample.gps.lon, 6),
+        "alt": round(sample.gps.alt, 2),
+        "speed": round(sample.gps.speed, 2),
+        "course": round(sample.gps.course, 2),
+        "sats": sample.gps.sats,
+        "quality": sample.gps.quality,
+        "hdop": round(sample.gps.hdop, 2),
+        "time": sample.gps.time,
+    }
+    diag = {
+        "rx_bytes": sample.diag.rx_bytes,
+        "tx_bytes": sample.diag.tx_bytes,
+        "rx_rate": round(sample.diag.rx_rate, 1),
+        "tx_rate": round(sample.diag.tx_rate, 1),
+        "sentences": sample.diag.sentences,
+        "sentence_rate": round(sample.diag.sentence_rate, 2),
+        "checksum_errors": sample.diag.checksum_errors,
+        "sentence_counts": dict(sample.diag.sentence_counts),
+        "last_nmea": sample.diag.last_nmea,
+    }
+    message = {"ts": ts, "analog_raw": raw, "analog_v": volts, "gps": gps, "diag": diag}
+    latest.clear()
+    latest.update(message)
+    history.append({
+        "ts": ts,
+        "analog_v": volts,
+        "valid": gps["valid"],
+        "lat": gps["lat"],
+        "lon": gps["lon"],
+        "alt": gps["alt"],
+        "speed": gps["speed"],
+        "sats": gps["sats"],
+        "hdop": gps["hdop"],
+        "rx_rate": diag["rx_rate"],
+        "tx_rate": diag["tx_rate"],
+        "sentence_rate": diag["sentence_rate"],
+        "checksum_errors": diag["checksum_errors"],
+    })
+    if len(history) > HISTORY_LIMIT:
+        del history[:-HISTORY_LIMIT]
+
+    ui.send_message("input_data", message)
+
+    try:
+        for name, value in zip(ANALOG_MEASURES, volts):
+            db.write_sample(name, value, ts)
+        for name, value in (
+            ("gps_rx_rate", diag["rx_rate"]),
+            ("gps_tx_rate", diag["tx_rate"]),
+            ("gps_sentence_rate", diag["sentence_rate"]),
+            ("gps_checksum_errors", diag["checksum_errors"]),
+        ):
+            db.write_sample(name, value, ts)
+        if gps["valid"]:
+            for name, value in (
+                ("gps_lat", gps["lat"]),
+                ("gps_lon", gps["lon"]),
+                ("gps_alt", gps["alt"]),
+                ("gps_speed", gps["speed"]),
+                ("gps_sats", gps["sats"]),
+                ("gps_hdop", gps["hdop"]),
+            ):
+                db.write_sample(name, value, ts)
+    except TimeSeriesStoreError as exc:
+        print(f"TimeSeriesStore write failed: {exc}")
+
+
+def get_latest():
+    return {"latest": dict(latest), "history": list(history)}
+
+
+def get_samples(measure: str, start: str, aggr_window: str):
+    samples = db.read_samples(
+        measure=measure,
+        start_from=start,
+        aggr_window=aggr_window,
+        aggr_func="mean",
+        limit=200,
+    )
+    return [{"ts": sample[1], "value": sample[2]} for sample in samples]
+
+
+Bridge.provide("input_data", on_input_data)
+ui.expose_api("GET", "/latest", get_latest)
+ui.expose_api("GET", "/samples/{measure}/{start}/{aggr_window}", get_samples)
+
+App.run()

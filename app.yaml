@@ -1,0 +1,7 @@
+name: Analog & GPS Acquisition
+description: Reads UNO Q analog inputs A0-A5 and a GY-NEO6MV2 (NEO-6M) GPS module over UART, streaming data to Python, a time-series database and a live web
+ports: []
+bricks:
+- arduino:dbstorage_tsstore
+- arduino:web_ui
+icon: 📍

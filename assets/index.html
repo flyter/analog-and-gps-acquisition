@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Analog &amp; GPS Acquisition</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1.5rem 2rem; background: #f5f6f8; color: #1f2933; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1rem; margin: 0 0 0.6rem; }
+    p.sub { color: #616e7c; margin-top: 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+    .card { background: #fff; border-radius: 8px; padding: 0.9rem 1.1rem; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+    .row { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0; border-bottom: 1px solid #f0f2f5; }
+    .row:last-child { border-bottom: none; }
+    .label { color: #616e7c; }
+    .value { font-family: ui-monospace, monospace; font-weight: 600; text-align: right; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 4px; font-size: 0.8rem; font-weight: 600; vertical-align: middle; }
+    .ok { background: #dff6e8; color: #1e7a45; }
+    .no { background: #fde8e8; color: #b3261e; }
+    canvas { width: 100%; height: 130px; display: block; }
+    .legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.8rem; margin-top: 0.4rem; font-size: 0.78rem; color: #52606d; }
+    .swatch { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 0.3rem; }
+    .nmea { font-family: ui-monospace, monospace; font-size: 0.72rem; color: #52606d; word-break: break-all; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>Analog &amp; GPS Acquisition</h1>
+  <p class="sub">UNO Q analog inputs A0-A5 and GY-NEO6MV2 GPS (Serial3, 9600 baud) &middot; live diagnostics &amp; trends</p>
+  <div class="grid">
+    <div class="card">
+      <h2>Analog inputs (12-bit / 3.3 V)</h2>
+      <div id="analog"></div>
+    </div>
+    <div class="card">
+      <h2>GPS fix <span id="fix" class="badge no">NO FIX</span></h2>
+      <div id="gps"></div>
+    </div>
+    <div class="card">
+      <h2>GPS module diagnostics</h2>
+      <div id="diag"></div>
+      <div class="nmea" id="last-nmea"></div>
+    </div>
+    <div class="card">
+      <h2>NMEA sentence counts</h2>
+      <div id="counts"></div>
+    </div>
+  </div>
+
+  <h2 style="margin: 1.4rem 0 0.7rem;">Trends</h2>
+  <div class="grid">
+    <div class="card">
+      <h2>GPS stream I/O (bytes/s)</h2>
+      <canvas id="chart-io" width="600" height="130"></canvas>
+      <div class="legend" id="legend-io"></div>
+    </div>
+    <div class="card">
+      <h2>NMEA sentence rate (/s)</h2>
+      <canvas id="chart-nmea" width="600" height="130"></canvas>
+      <div class="legend" id="legend-nmea"></div>
+    </div>
+    <div class="card">
+      <h2>NMEA checksum/framing errors</h2>
+      <canvas id="chart-errors" width="600" height="130"></canvas>
+      <div class="legend" id="legend-errors"></div>
+    </div>
+    <div class="card">
+      <h2>Satellites &amp; HDOP</h2>
+      <canvas id="chart-signal" width="600" height="130"></canvas>
+      <div class="legend" id="legend-signal"></div>
+    </div>
+    <div class="card">
+      <h2>Analog voltages (V)</h2>
+      <canvas id="chart-analog" width="600" height="130"></canvas>
+      <div class="legend" id="legend-analog"></div>
+    </div>
+    <div class="card">
+      <h2>GPS altitude &amp; speed</h2>
+      <canvas id="chart-motion" width="600" height="130"></canvas>
+      <div class="legend" id="legend-motion"></div>
+    </div>
+  </div>
+
+  <script>
+    const COLORS = ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#7c3aed', '#0891b2'];
+
+    function row(label, value) {
+      return `<div class="row"><span class="label">${label}</span><span class="value">${value}</span></div>`;
+    }
+
+    function drawChart(id, legendId, series, fixedMax) {
+      const canvas = document.getElementById(id);
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      const pad = { l: 40, r: 8, t: 8, b: 20 };
+      const pw = w - pad.l - pad.r;
+      const ph = h - pad.t - pad.b;
+      ctx.clearRect(0, 0, w, h);
+
+      let max = fixedMax || 0;
+      if (!fixedMax) {
+        max = Math.max(0.001, ...series.flatMap(s => s.values));
+        max *= 1.15;
+      }
+
+      ctx.font = '10px ui-monospace, monospace';
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.t + ph * (1 - i / 4);
+        ctx.strokeStyle = '#eceff1';
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(w - pad.r, y);
+        ctx.stroke();
+        ctx.fillStyle = '#829ab1';
+        ctx.fillText((max * i / 4).toFixed(max < 10 ? 1 : 0), 2, y + 3);
+      }
+
+      const count = Math.max(2, ...series.map(s => s.values.length));
+      series.forEach((s, idx) => {
+        if (s.values.length < 2) return;
+        ctx.strokeStyle = s.color || COLORS[idx % COLORS.length];
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        s.values.forEach((v, i) => {
+          const x = pad.l + pw * (i / (count - 1));
+          const y = pad.t + ph * (1 - Math.min(1, Math.max(0, v / max)));
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      });
+
+      const times = series[0] && series[0].times ? series[0].times : [];
+      if (times.length >= 2) {
+        ctx.fillStyle = '#829ab1';
+        ctx.fillText(new Date(times[0]).toLocaleTimeString(), pad.l, h - 4);
+        const last = new Date(times[times.length - 1]).toLocaleTimeString();
+        ctx.fillText(last, w - pad.r - ctx.measureText(last).width, h - 4);
+      }
+
+      document.getElementById(legendId).innerHTML = series
+        .map((s, idx) => `<span><i class="swatch" style="background:${s.color || COLORS[idx % COLORS.length]}"></i>${s.label}</span>`)
+        .join('');
+    }
+
+    function column(history, key) {
+      return history.map(item => item[key] || 0);
+    }
+
+    function errorDeltas(history) {
+      return history.map((item, i) => i === 0 ? 0 : Math.max(0, item.checksum_errors - history[i - 1].checksum_errors));
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch('/latest');
+        if (!res.ok) return;
+        const payload = await res.json();
+        const data = payload.latest;
+        const history = payload.history || [];
+        if (!data || !data.gps || !data.diag) return;
+
+        document.getElementById('analog').innerHTML = data.analog_v
+          .map((v, i) => row(`A${i}`, `${v.toFixed(4)} V (${data.analog_raw[i]})`))
+          .join('');
+
+        const g = data.gps;
+        const fixEl = document.getElementById('fix');
+        fixEl.textContent = g.valid ? 'FIX' : 'NO FIX';
+        fixEl.className = 'badge ' + (g.valid ? 'ok' : 'no');
+        document.getElementById('gps').innerHTML = [
+          row('Latitude', g.lat.toFixed(6)),
+          row('Longitude', g.lon.toFixed(6)),
+          row('Altitude', `${g.alt.toFixed(1)} m`),
+          row('Speed', `${g.speed.toFixed(1)} kn`),
+          row('Course', `${g.course.toFixed(1)}°`),
+          row('Satellites', g.sats),
+          row('Fix quality', g.quality),
+          row('HDOP', g.hdop.toFixed(2)),
+          row('UTC time', g.time || '-'),
+          row('Updated', data.ts ? new Date(data.ts).toLocaleTimeString() : '-')
+        ].join('');
+
+        const d = data.diag;
+        document.getElementById('diag').innerHTML = [
+          row('GPS → board (RX)', `${d.rx_rate.toFixed(1)} B/s (${d.rx_bytes} B total)`),
+          row('Board → GPS (TX)', `${d.tx_rate.toFixed(1)} B/s (${d.tx_bytes} B total)`),
+          row('Valid NMEA sentences', `${d.sentence_rate.toFixed(2)} /s (${d.sentences} total)`),
+          row('Checksum/framing errors', d.checksum_errors)
+        ].join('');
+        document.getElementById('last-nmea').textContent = d.last_nmea || 'No NMEA sentence received yet';
+        document.getElementById('counts').innerHTML = Object.entries(d.sentence_counts)
+          .map(([name, value]) => row(name, value))
+          .join('');
+
+        const times = history.map(item => item.ts);
+        const mk = (label, values, color) => ({ label, values, times, color });
+
+        drawChart('chart-io', 'legend-io', [
+          mk(`RX ${d.rx_rate.toFixed(1)} B/s`, column(history, 'rx_rate'), COLORS[0]),
+          mk(`TX ${d.tx_rate.toFixed(1)} B/s`, column(history, 'tx_rate'), COLORS[1])
+        ]);
+        drawChart('chart-nmea', 'legend-nmea', [
+          mk(`Sentences ${d.sentence_rate.toFixed(2)} /s`, column(history, 'sentence_rate'), COLORS[5])
+        ]);
+        drawChart('chart-errors', 'legend-errors', [
+          mk(`Errors / interval`, errorDeltas(history), COLORS[2])
+        ]);
+        drawChart('chart-signal', 'legend-signal', [
+          mk(`Satellites ${g.sats}`, column(history, 'sats'), COLORS[1]),
+          mk(`HDOP ${g.hdop.toFixed(2)}`, column(history, 'hdop'), COLORS[3])
+        ]);
+        drawChart('chart-analog', 'legend-analog',
+          COLORS.map((color, i) => mk(`A${i} ${data.analog_v[i].toFixed(3)} V`,
+            history.map(item => (item.analog_v && item.analog_v[i]) || 0), color)),
+          3.3);
+        drawChart('chart-motion', 'legend-motion', [
+          mk(`Altitude ${g.alt.toFixed(1)} m`, column(history, 'alt'), COLORS[0]),
+          mk(`Speed ${g.speed.toFixed(1)} kn`, column(history, 'speed'), COLORS[4])
+        ]);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
