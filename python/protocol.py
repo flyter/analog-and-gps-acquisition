@@ -11,36 +11,42 @@ SENTENCE_KEYS = ("GGA", "RMC", "GSV", "GSA", "VTG", "GLL", "other")
 
 @dataclass(frozen=True)
 class GpsData:
-    valid: bool
-    lat: float
-    lon: float
-    alt: float
-    speed: float
-    course: float
-    sats: int
-    quality: int
-    hdop: float
-    time: str
+    """Decoded GNSS fix. Zeroed when valid is False (no fresh NMEA fix)."""
+
+    valid: bool  # True if fix is valid, quality > 0, and last sentence < 5 s old
+    lat: float  # Latitude in decimal degrees (negative for south)
+    lon: float  # Longitude in decimal degrees (negative for west)
+    alt: float  # Altitude above sea level in meters (GGA field 9)
+    speed: float  # Speed over ground in knots (RMC field 7)
+    course: float  # Course over ground in degrees (RMC field 8)
+    sats: int  # Number of satellites used for the fix (GGA field 7)
+    quality: int  # NMEA fix quality: 0 invalid, 1 GPS, 2 DGPS, etc. (GGA field 6)
+    hdop: float  # Horizontal dilution of precision (GGA field 8)
+    time: str  # UTC fix time as HHMMSS.ss from the NMEA sentence
 
 
 @dataclass(frozen=True)
 class GpsDiag:
-    rx_bytes: int
-    tx_bytes: int
-    rx_rate: float
-    tx_rate: float
-    sentences: int
-    sentence_rate: float
-    checksum_errors: int
-    sentence_counts: dict[str, int]
-    last_nmea: str
+    """UART I/O and NMEA parser diagnostics since sketch startup."""
+
+    rx_bytes: int  # Total bytes read from the GPS on Serial3
+    tx_bytes: int  # Total bytes written to the GPS on Serial3
+    rx_rate: float  # Bytes received per second over the last publish interval
+    tx_rate: float  # Bytes transmitted per second over the last publish interval
+    sentences: int  # Total checksum-valid NMEA sentences parsed
+    sentence_rate: float  # Valid NMEA sentences per second over the last publish interval
+    checksum_errors: int  # NMEA lines rejected for bad checksum or line overflow
+    sentence_counts: dict[str, int]  # Valid sentence counts by type (keys in SENTENCE_KEYS)
+    last_nmea: str  # Most recent valid sentence, without the "*checksum" suffix
 
 
 @dataclass(frozen=True)
 class InputData:
-    analog_raw: list[int]
-    gps: GpsData
-    diag: GpsDiag
+    """Typed representation of the single JSON payload sent over Bridge.notify("input_data", ...)."""
+
+    analog_raw: list[int]  # 12-bit ADC readings (0..4095) for A0..A5, at VREF 3.3 V
+    gps: GpsData  # Decoded GNSS fix
+    diag: GpsDiag  # GPS UART and NMEA parser diagnostics
 
 
 def _require(condition: bool, message: str) -> None:

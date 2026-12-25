@@ -4,4 +4,5 @@ ports: []
 bricks:
 - arduino:dbstorage_tsstore
 - arduino:web_ui
+- arduino:dbstorage_sqlstore
 icon: 📍

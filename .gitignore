@@ -2,3 +2,4 @@
 .cache/
 data/influx-data
 __pycache__/
+*.db
