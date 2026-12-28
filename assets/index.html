@@ -34,7 +34,7 @@
   <p class="sub">UNO Q analog inputs A0-A5 and GY-NEO6MV2 GPS (Serial3, 9600 baud) &middot; live diagnostics &amp; trends</p>
   <div class="grid">
     <div class="card">
-      <h2>Analog inputs (12-bit / 3.3 V)</h2>
+      <h2>Analog distance (inches, 0–3.3 V span)</h2>
       <div id="analog"></div>
     </div>
     <div class="card">
@@ -58,7 +58,7 @@
       <table>
         <thead>
           <tr>
-            <th>ID</th><th>Date / Time</th><th>A0</th><th>A1</th><th>A2</th><th>A3</th><th>A4</th><th>A5</th><th>Lat</th><th>Lon</th><th>Alt (m)</th>
+            <th>ID</th><th>Date / Time</th><th>A0 (in)</th><th>A1 (in)</th><th>A2 (in)</th><th>A3 (in)</th><th>A4 (in)</th><th>A5 (in)</th><th>Lat</th><th>Lon</th><th>Alt (m)</th>
           </tr>
         </thead>
         <tbody id="snapshots-body"><tr><td colspan="11">Loading...</td></tr></tbody>
@@ -89,7 +89,7 @@
       <div class="legend" id="legend-signal"></div>
     </div>
     <div class="card">
-      <h2>Analog voltages (V)</h2>
+      <h2>Analog distance (inches)</h2>
       <canvas id="chart-analog" width="600" height="130"></canvas>
       <div class="legend" id="legend-analog"></div>
     </div>
@@ -107,7 +107,7 @@
       return `<div class="row"><span class="label">${label}</span><span class="value">${value}</span></div>`;
     }
 
-    function drawChart(id, legendId, series, fixedMax) {
+    function drawChart(id, legendId, series, fixedMax, fixedMin) {
       const canvas = document.getElementById(id);
       const ctx = canvas.getContext('2d');
       const w = canvas.width;
@@ -117,11 +117,13 @@
       const ph = h - pad.t - pad.b;
       ctx.clearRect(0, 0, w, h);
 
+      const min = fixedMin || 0;
       let max = fixedMax || 0;
       if (!fixedMax) {
-        max = Math.max(0.001, ...series.flatMap(s => s.values));
-        max *= 1.15;
+        max = Math.max(min + 0.001, ...series.flatMap(s => s.values));
+        max = min + (max - min) * 1.15;
       }
+      const range = max - min || 1;
 
       ctx.font = '10px ui-monospace, monospace';
       for (let i = 0; i <= 4; i++) {
@@ -132,7 +134,7 @@
         ctx.lineTo(w - pad.r, y);
         ctx.stroke();
         ctx.fillStyle = '#829ab1';
-        ctx.fillText((max * i / 4).toFixed(max < 10 ? 1 : 0), 2, y + 3);
+        ctx.fillText((min + range * i / 4).toFixed(range < 10 ? 1 : 0), 2, y + 3);
       }
 
       const count = Math.max(2, ...series.map(s => s.values.length));
@@ -143,7 +145,7 @@
         ctx.beginPath();
         s.values.forEach((v, i) => {
           const x = pad.l + pw * (i / (count - 1));
-          const y = pad.t + ph * (1 - Math.min(1, Math.max(0, v / max)));
+          const y = pad.t + ph * (1 - Math.min(1, Math.max(0, (v - min) / range)));
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         });
@@ -190,12 +192,12 @@
           <tr>
             <td>${r.id ?? ''}</td>
             <td>${r.datetime ?? ''}</td>
-            <td>${fmt(r.a0, 4)}</td>
-            <td>${fmt(r.a1, 4)}</td>
-            <td>${fmt(r.a2, 4)}</td>
-            <td>${fmt(r.a3, 4)}</td>
-            <td>${fmt(r.a4, 4)}</td>
-            <td>${fmt(r.a5, 4)}</td>
+            <td>${fmt(r.a0_in, 2)}</td>
+            <td>${fmt(r.a1_in, 2)}</td>
+            <td>${fmt(r.a2_in, 2)}</td>
+            <td>${fmt(r.a3_in, 2)}</td>
+            <td>${fmt(r.a4_in, 2)}</td>
+            <td>${fmt(r.a5_in, 2)}</td>
             <td>${fmt(r.lat, 6)}</td>
             <td>${fmt(r.lon, 6)}</td>
             <td>${fmt(r.alt, 2)}</td>
@@ -214,8 +216,10 @@
         const history = payload.history || [];
         if (!data || !data.gps || !data.diag) return;
 
-        document.getElementById('analog').innerHTML = data.analog_v
-          .map((v, i) => row(`A${i}`, `${v.toFixed(4)} V (${data.analog_raw[i]})`))
+        const spans = data.analog_spans_in || [[10,15],[15,20],[20,25],[25,30],[30,35],[35,40]];
+        document.getElementById('analog').innerHTML = data.analog_in
+          .map((inches, i) => row(`A${i} (${spans[i][0]}–${spans[i][1]} in)`,
+            `${inches.toFixed(2)} in <span style="color:#829ab1;font-weight:400">(${data.analog_v[i].toFixed(3)} V / ${data.analog_raw[i]})</span>`))
           .join('');
 
         const g = data.gps;
@@ -265,9 +269,9 @@
           mk(`HDOP ${g.hdop.toFixed(2)}`, column(history, 'hdop'), COLORS[3])
         ]);
         drawChart('chart-analog', 'legend-analog',
-          COLORS.map((color, i) => mk(`A${i} ${data.analog_v[i].toFixed(3)} V`,
-            history.map(item => (item.analog_v && item.analog_v[i]) || 0), color)),
-          3.3);
+          COLORS.map((color, i) => mk(`A${i} ${data.analog_in[i].toFixed(2)} in`,
+            history.map(item => (item.analog_in && item.analog_in[i]) || spans[i][0]), color)),
+          40, 10);
         drawChart('chart-motion', 'legend-motion', [
           mk(`Altitude ${g.alt.toFixed(1)} m`, column(history, 'alt'), COLORS[0]),
           mk(`Speed ${g.speed.toFixed(1)} kn`, column(history, 'speed'), COLORS[4])
