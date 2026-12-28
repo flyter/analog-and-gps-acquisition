@@ -6,6 +6,8 @@ from typing import Any
 
 ANALOG_CHANNELS = 6
 ADC_MAX = 4095
+VREF = 3.3
+ANALOG_SPANS_IN = ((10.0, 15.0), (15.0, 20.0), (20.0, 25.0), (25.0, 30.0), (30.0, 35.0), (35.0, 40.0))
 SENTENCE_KEYS = ("GGA", "RMC", "GSV", "GSA", "VTG", "GLL", "other")
 
 
@@ -125,3 +127,11 @@ def parse_input_data(payload: str) -> InputData:
     )
 
     return InputData(analog_raw=analog_raw, gps=gps, diag=diag)
+
+
+def analog_to_inches(raw: list[int]) -> list[float]:
+    """Map each 0..ADC_MAX reading linearly onto its configured inch span, clamped."""
+    return [
+        round(low + min(1.0, max(0.0, value / ADC_MAX)) * (high - low), 3)
+        for value, (low, high) in zip(raw, ANALOG_SPANS_IN)
+    ]
