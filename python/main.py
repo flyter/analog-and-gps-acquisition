@@ -7,13 +7,14 @@ from arduino.app_bricks.dbstorage_tsstore import TimeSeriesStore, TimeSeriesStor
 from arduino.app_bricks.web_ui import WebUI
 from arduino.app_utils import App, Bridge
 
-from protocol import ADC_MAX, ANALOG_CHANNELS, parse_input_data
+from protocol import ADC_MAX, ANALOG_CHANNELS, ANALOG_SPANS_IN, analog_to_inches, parse_input_data
 
 VREF = 3.3
 HISTORY_LIMIT = 120
 SNAPSHOT_INTERVAL_MS = 10000
 SNAPSHOT_TABLE = "acquisition"
 ANALOG_MEASURES = [f"a{i}" for i in range(ANALOG_CHANNELS)]
+ANALOG_IN_MEASURES = [f"a{i}_in" for i in range(ANALOG_CHANNELS)]
 
 db = TimeSeriesStore()
 snapshot_db = SQLStore("acquisition.db")
@@ -25,21 +26,28 @@ last_snapshot_ts = 0
 
 snapshot_columns = {"id": "INTEGER PRIMARY KEY", "ts": "INTEGER"}
 snapshot_columns.update({name: "REAL" for name in ANALOG_MEASURES})
+snapshot_columns.update({name: "REAL" for name in ANALOG_IN_MEASURES})
 snapshot_columns.update({"lat": "REAL", "lon": "REAL", "alt": "REAL"})
 snapshot_db.create_table(SNAPSHOT_TABLE, snapshot_columns)
 
 
-def write_snapshot(ts: int, volts: list[float], gps: dict):
+def write_snapshot(ts: int, volts: list[float], inches: list[float], gps: dict):
     row = {"ts": ts}
     row.update(dict(zip(ANALOG_MEASURES, volts)))
     if gps["valid"]:
         row["lat"] = gps["lat"]
         row["lon"] = gps["lon"]
         row["alt"] = gps["alt"]
+    full_row = dict(row)
+    full_row.update(dict(zip(ANALOG_IN_MEASURES, inches)))
     try:
-        snapshot_db.store(SNAPSHOT_TABLE, row)
+        snapshot_db.store(SNAPSHOT_TABLE, full_row)
     except DBStorageSQLStoreError as exc:
-        print(f"SQLStore write failed: {exc}")
+        try:
+            snapshot_db.store(SNAPSHOT_TABLE, row)
+            print(f"SQLStore: inches columns unavailable ({exc})")
+        except DBStorageSQLStoreError as fallback_exc:
+            print(f"SQLStore write failed: {fallback_exc}")
 
 
 def on_input_data(payload: str):
@@ -51,6 +59,7 @@ def on_input_data(payload: str):
     ts = int(time.time() * 1000)
     raw = list(sample.analog_raw)
     volts = [round(value * VREF / ADC_MAX, 4) for value in raw]
+    inches = analog_to_inches(raw)
     gps = {
         "valid": sample.gps.valid,
         "lat": round(sample.gps.lat, 6),
@@ -74,12 +83,21 @@ def on_input_data(payload: str):
         "sentence_counts": dict(sample.diag.sentence_counts),
         "last_nmea": sample.diag.last_nmea,
     }
-    message = {"ts": ts, "analog_raw": raw, "analog_v": volts, "gps": gps, "diag": diag}
+    message = {
+        "ts": ts,
+        "analog_raw": raw,
+        "analog_v": volts,
+        "analog_in": inches,
+        "analog_spans_in": [list(span) for span in ANALOG_SPANS_IN],
+        "gps": gps,
+        "diag": diag,
+    }
     latest.clear()
     latest.update(message)
     history.append({
         "ts": ts,
         "analog_v": volts,
+        "analog_in": inches,
         "valid": gps["valid"],
         "lat": gps["lat"],
         "lon": gps["lon"],
@@ -98,12 +116,14 @@ def on_input_data(payload: str):
     global last_snapshot_ts
     if ts - last_snapshot_ts >= SNAPSHOT_INTERVAL_MS:
         last_snapshot_ts = ts
-        write_snapshot(ts, volts, gps)
+        write_snapshot(ts, volts, inches, gps)
 
     ui.send_message("input_data", message)
 
     try:
         for name, value in zip(ANALOG_MEASURES, volts):
+            db.write_sample(name, value, ts)
+        for name, value in zip(ANALOG_IN_MEASURES, inches):
             db.write_sample(name, value, ts)
         for name, value in (
             ("gps_rx_rate", diag["rx_rate"]),
